@@ -3,7 +3,10 @@ import ssl
 import smtplib  # for email sending
 
 from email.message import EmailMessage  # EmailMessage object for easy creating of an email
+from pathlib import Path
 from dotenv import load_dotenv  # package to easy load .env files
+
+ENV_PATH = Path(__file__).resolve().parent.parent / ".env"
 
 def send_email(recipient: str, subject: str, body: str) -> None:
 
@@ -15,7 +18,7 @@ def send_email(recipient: str, subject: str, body: str) -> None:
     :return:
     """
 
-    load_dotenv()
+    load_dotenv(dotenv_path=ENV_PATH)
 
     # Set SMTP parameters
     smtp_host = os.environ["SMTP_HOST"]

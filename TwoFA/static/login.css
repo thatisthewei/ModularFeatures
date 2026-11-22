@@ -1,0 +1,85 @@
+body {
+    font-family: Arial, sans-serif;
+    background: #f8e8e8;
+    min-height: 100vh;
+    margin: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.login-card {
+    background: whitesmoke;
+    padding: 32px;
+    border-radius: 12px;
+    box-shadow: 0 4px 18px rgba(0, 0, 0, 0.08);
+    width: 100%;
+    max-width: 360px;
+    box-sizing: border-box;
+}
+
+.login-card h1 {
+    text-align: center;
+    font-size: 24px;
+}
+
+form {
+    border-radius: 5px;
+    padding: 15px;
+
+    display: flex;
+    flex-direction: column;
+
+    align-content: center;
+    justify-content: center;
+}
+
+label {
+    display: block;
+    margin: 16px 0 6px;
+    font-weight: bold;
+    font-size: 14px;
+}
+
+input[type=email] {
+    margin: 10px 0;
+    height: 25px;
+}
+
+input[type=password] {
+    margin: 10px 0;
+    height: 25px;
+}
+
+input[type=text] {
+    margin: 10px 0;
+    height: 25px;
+    font-size: 20px;
+    font-weight: bold;
+    letter-spacing: 5px;
+}
+
+form button {
+    background: #2563eb;
+    border: none;
+    color: white;
+    font-size: 15px;
+    cursor: pointer;
+
+    width: 60%;
+    padding: 10px;
+    border-radius: 15px;
+    align-self: center;
+    margin-top: 10px;
+}
+
+form button:hover {
+    background: #1d4ed8;
+}
+
+.notice {
+    margin-top: 20px;
+    color: #666;
+    text-align: center;
+    font-size: 12px;
+}

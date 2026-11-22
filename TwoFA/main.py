@@ -1,0 +1,309 @@
+import smtplib
+from pathlib import Path
+from typing import Annotated
+
+from fastapi import FastAPI, Form, HTTPException, Request
+from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.templating import Jinja2Templates
+from fastapi.staticfiles import StaticFiles
+
+from auth import authenticate_user
+from database import get_user_by_id
+from email_otp import create_challenge, invalidate_challenge, verify_challenge, CODE_DURATION
+from security import *
+
+from email_demo.src.email_sender import send_email
+from email_demo.src.template_renderer import render_template
+
+BASE_DIR = Path(__file__).resolve().parent
+SESSION_COOKIE = "demo_session"
+PENDING_COOKIE = "demo_pending"
+
+# HTTP is only for this loopback-bound demo
+# Production deployments must use HTTPs and secure=True
+COOKIE_SECURE = False
+
+app = FastAPI(
+    title="Two-Step Login Demo",
+    description="Local authentication proof of concept."
+)
+
+app.mount(
+    "/static",
+     StaticFiles(directory=BASE_DIR / "static"),
+    name="static")
+
+templates = Jinja2Templates(
+    directory=BASE_DIR / "templates"
+)
+
+
+def set_cookie(response, name: str, token: str, max_age: int):
+    """Set the browser's session cookie."""
+
+    response.set_cookie(
+        key=name,
+        value=token,
+        httponly=True,
+        secure=COOKIE_SECURE,
+        samesite="strict",
+        path="/",
+        max_age=max_age
+    )
+
+
+def current_user(request: Request):
+    """Return the authenticated user or None."""
+
+    session = get_session(request.cookies.get(SESSION_COOKIE))
+
+    if not session or session["user_id"] is None:
+        return None
+
+    return get_user_by_id(session["user_id"])
+
+
+def login_form(request: Request, csrf_token: str, message=None):
+    """Render the login form with its CSRF token."""
+    response = templates.TemplateResponse(
+        request=request,
+        name="login.html",
+        context={
+            "csrf_token": csrf_token,
+            "message": message
+        }
+    )
+
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.get("/", include_in_schema=False)
+def home():
+    return RedirectResponse(url="/login", status_code=303)
+
+
+@app.get("/login", response_class=HTMLResponse)
+def login_page(request: Request):
+    """Display the login form."""
+
+    if current_user(request):
+        return RedirectResponse("/dashboard", status_code=303)
+
+    token, csrf_token = create_session()
+
+    response = login_form(request, csrf_token)
+    set_cookie(response, SESSION_COOKIE, token, max_age=600)
+    return response
+
+
+@app.post("/login", response_class=HTMLResponse)
+def login(
+        request: Request,
+        email: Annotated[str, Form(max_length=254)],
+        password: Annotated[str, Form(max_length=1024)],
+        csrf_token: Annotated[str, Form()]
+):
+    """ Validate credentials. """
+
+    anonymous_token = request.cookies.get(SESSION_COOKIE)
+    session = get_session(anonymous_token)
+
+    if not session or session["user_id"] is not None:
+        raise HTTPException(status_code=403, detail="Invalid login session.")
+
+    if not valid_csrf(session, csrf_token):
+        raise HTTPException(status_code=403, detail="Invalid CSRF token.")
+
+    email_key = "email:" + email.strip().casefold()
+    client_ip = request.client.host if request.client else "unknown"
+    ip_key = "ip:" + client_ip
+
+    limited = (
+        is_rate_limited(email_key)
+        or is_rate_limited(ip_key)
+    )
+
+    user = None if limited else authenticate_user(email, password)
+
+    if user is None:
+        if not limited:
+            record_failed_attempt(email_key)
+            record_failed_attempt(ip_key)
+
+        return login_form(
+            request,
+            session["csrf_token"],
+            "Invalid email or password."
+        )
+
+    clear_failed_attempts(email_key)
+
+    # Prevent repeated email requests
+    if not reserve_otp_send(user["id"]):
+        return login_form(
+            request,
+            session["csrf_token"],
+            "Verification temporarily unavailable. Try again later."
+        )
+
+    challenge_id = None
+    pending_token = None
+
+    try:
+        challenge_id, code = create_challenge(user["id"])
+
+        # Create a restricted login session
+        pending_token, _ = create_pending_login(user["id"], challenge_id)
+
+        # Use the existing email notification demo
+        body = render_template(
+            "login_code",
+            {
+                "name": "User",
+                "code": code,
+                "expires_in_minutes": CODE_DURATION // 60
+            }
+        )
+
+        send_email(
+            recipient=user["email"],
+            subject="Your login verification code",
+            body=body
+        )
+
+    except (smtplib.SMTPException, OSError, ValueError, KeyError) as e:
+        print(f"Email verification failed: {type(e).__name__}")
+
+        # Failed email delivery must never authorize a login.
+        if pending_token:
+            delete_pending_login(pending_token)
+
+        if challenge_id:
+            invalidate_challenge(challenge_id)
+
+        return login_form(
+            request,
+            session["csrf_token"],
+            "Verification email could not be sent."
+        )
+
+    # Destroy the anonymous login session
+    delete_session(anonymous_token)
+
+    response = RedirectResponse("/verify", status_code=303)
+
+    response.delete_cookie(SESSION_COOKIE, path="/")
+    set_cookie(response, PENDING_COOKIE, pending_token, max_age=300)
+    response.headers["Cache-Control"] = "no-store"
+
+    return response
+
+
+@app.get("/verify", response_class=HTMLResponse)
+def verify_page(request: Request):
+    pending = get_pending_login(request.cookies.get(PENDING_COOKIE))
+
+    if pending is None:
+        return RedirectResponse("/login", status_code=303)
+
+    response = templates.TemplateResponse(
+        request=request,
+        name="verify.html",
+        context={
+            "csrf_token": pending["csrf_token"],
+            "message": None
+        }
+    )
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+@app.post("/verify", response_class=HTMLResponse)
+def verify(request: Request, code: Annotated[str, Form(max_length=64)], csrf_token: Annotated[str, Form()]):
+    pending_token = request.cookies.get(PENDING_COOKIE)
+    pending = get_pending_login(pending_token)
+
+    if pending is None:
+        raise HTTPException(403, "Verification session expired.")
+
+    if not valid_csrf(pending, csrf_token):
+        raise HTTPException(403, "Invalid CSRF token.")
+
+    user = get_user_by_id(pending["user_id"])
+
+    is_valid = (
+        user is not None
+        and verify_challenge(
+            user_id=pending["user_id"],
+            challenge_id=pending["challenge_id"],
+            code=code
+        )
+    )
+
+    if not is_valid:
+        response = templates.TemplateResponse(
+            request=request,
+            name="verify.html",
+            context={
+                "csrf_token": pending["csrf_token"],
+                "message": "Invalid or expired verification code."
+            }
+        )
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    # OTP is now consumed and cannot be reused
+    delete_pending_login(pending_token)
+
+    # Create a completely new authenticated session
+    session_token, _ = create_session(user_id=user["id"])
+
+    response = RedirectResponse("/dashboard", status_code=303)
+
+    response.delete_cookie(PENDING_COOKIE, path="/")
+    set_cookie(response, SESSION_COOKIE, session_token, max_age=1800)
+    response.headers["Cache-Control"] = "no-store"
+
+    return response
+
+
+@app.get("/dashboard", response_class=HTMLResponse)
+def dashboard(request: Request):
+    user = current_user(request)
+
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+
+    session = get_session(request.cookies.get(SESSION_COOKIE))
+
+    response = templates.TemplateResponse(
+        request=request,
+        name="dashboard.html",
+        context={
+            "email": user["email"],
+            "csrf_token": session["csrf_token"]
+        }
+    )
+    response.headers["Cache-Control"] = "no-store"
+
+    return response
+
+
+@app.post("/logout")
+def logout(request: Request, csrf_token: Annotated[str, Form()]):
+    token = request.cookies.get(SESSION_COOKIE)
+    session = get_session(token)
+
+    if not session or session["user_id"] is None or not valid_csrf(session, csrf_token):
+        raise HTTPException(status_code=403, detail="Invalid logout request.")
+
+    delete_session(token)
+
+    response = RedirectResponse(
+        url="/login",
+        status_code=303
+    )
+    response.delete_cookie(SESSION_COOKIE, path="/")
+    response.headers["Cache-Control"] = "no-store"
+
+    return response

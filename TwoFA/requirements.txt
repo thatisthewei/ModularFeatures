@@ -1,0 +1,17 @@
+# load env
+python-dotenv
+
+# for frontent
+fastapi
+# local hosting
+uvicorn
+# template loading
+jinja2
+python-multipart
+
+# authentification
+argon2-cffi
+
+# for tests
+pytest
+httpx
