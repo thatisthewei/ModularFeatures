@@ -4,7 +4,7 @@ import smtplib
 from dotenv import load_dotenv
 from src.email_sender import send_email
 from src.recipients import get_recipients_by_topic
-from src.template_renderer import render_template
+from src.template_renderer import render_template, render_message
 
 
 def test_template(template_name: str, send_messages: bool = False):
@@ -13,6 +13,8 @@ def test_template(template_name: str, send_messages: bool = False):
     recipients = get_recipients_by_topic(topic)
 
     for recipient in recipients:
+
+        html_body = None
 
         if template_name == "topic_notification":
             body = render_template(
@@ -44,14 +46,19 @@ def test_template(template_name: str, send_messages: bool = False):
             )
             subject = "Reminder for incoming deadline."
         elif template_name == "login_code":
-            body = render_template(
-                "login_code",
-                {
-                    "name": recipient["name"],
-                    "code": "123456"
-                }
+            variables = {
+                "name": recipient["name"],
+                "code": "12345678",
+                "expires_in_minutes": 5
+            }
+
+            html_subject, body, html_body = render_message(
+                template_name="login_code",
+                variables=variables,
+                recipient_email=recipient["email"]
             )
-            subject = "Your login code."
+
+            subject = html_subject or "Your login code"
         else:
             raise ValueError(f"Unknown template {template_name}")
 
@@ -60,6 +67,7 @@ def test_template(template_name: str, send_messages: bool = False):
                 recipient=recipient["email"],
                 subject=subject,
                 body=body,
+                html_body=html_body
             )
             print(f"Submitted to SMTP: {recipient['email']}")
         else:

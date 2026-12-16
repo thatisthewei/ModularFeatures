@@ -8,13 +8,14 @@ from dotenv import load_dotenv  # package to easy load .env files
 
 ENV_PATH = Path(__file__).resolve().parent.parent / ".env"
 
-def send_email(recipient: str, subject: str, body: str) -> None:
+def send_email(recipient: str, subject: str, body: str, html_body: str | None = None) -> None:
 
     """
     Send a plain-text email using the configured SMTP server.
     :param recipient:   recipient's email address
     :param subject:     subject of the email
     :param body:        content of the email
+    :param html_body:   html content of the email
     :return:
     """
 
@@ -32,6 +33,9 @@ def send_email(recipient: str, subject: str, body: str) -> None:
     e_message["To"] = recipient
     e_message["Subject"] = subject
     e_message.set_content(body)
+
+    if html_body is not None:
+        e_message.add_alternative(html_body, subtype="html")
 
     # set the context for the email, in this case ssl
     # -> user and log in information necessary

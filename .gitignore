@@ -27,6 +27,8 @@ build/
 
 # Local recipient data
 /email_demo/recipients.csv
+# Private HTML email designs
+/email_demo/branded_templates/
 
 # Logs
 *.log

@@ -30,11 +30,12 @@ def client(tmp_path, monkeypatch):
 
     sent_emails = []
 
-    def fake_send_email(recipient, subject, body):
+    def fake_send_email(recipient, subject, body, html_body = None):
         sent_emails.append({
             "recipient": recipient,
             "subject": subject,
             "body": body,
+            "html_body": html_body
         })
 
     monkeypatch.setattr(main, "send_email", fake_send_email)

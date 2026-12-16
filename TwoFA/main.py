@@ -13,7 +13,7 @@ from email_otp import create_challenge, invalidate_challenge, verify_challenge, 
 from security import *
 
 from email_demo.src.email_sender import send_email
-from email_demo.src.template_renderer import render_template
+from email_demo.src.template_renderer import render_message
 
 # FOR TOTP TESTS
 from totp import *
@@ -160,19 +160,21 @@ def login(
         pending_token, _ = create_pending_login(user["id"], challenge_id)
 
         # Use the existing email notification demo
-        body = render_template(
-            "login_code",
-            {
+        subject, body, html_body = render_message(
+            template_name="login_code",
+            variables={
                 "name": "User",
                 "code": code,
                 "expires_in_minutes": CODE_DURATION // 60
-            }
+            },
+            recipient_email=user["email"]
         )
 
         send_email(
             recipient=user["email"],
-            subject="Your login verification code",
-            body=body
+            subject=subject or "Your login verification code",
+            body=body,
+            html_body=html_body
         )
 
     except (smtplib.SMTPException, OSError, ValueError, KeyError) as e:

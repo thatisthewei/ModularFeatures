@@ -1,6 +1,6 @@
 import pytest
 
-from src.template_renderer import render_template
+from src.template_renderer import render_template, render_message
 
 
 def test_registration_template():
@@ -71,3 +71,21 @@ def test_unknown_template():
             "../secrets",
             {"name": "Admin"},
         )
+
+
+def test_branded_login_email():
+    subject, text, html = render_message(
+        "login_code",
+        {
+            "name": "Alex",
+            "code": "12345678",
+            "expires_in_minutes": 5,
+        },
+        "alex@example.com",
+    )
+
+    assert "12345678" in text
+
+    if html is not None:
+        assert "12345678" in html
+        assert "<html" in html.lower()
