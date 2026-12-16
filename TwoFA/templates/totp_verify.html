@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+
+    <head>
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+        <title>Authenticator Verification</title>
+
+        <link rel="stylesheet" href="../static/login.css">
+    </head>
+
+    <body>
+
+        <main class="login-card">
+
+            <h1>Authenticator Verification</h1>
+
+            <p>Enter the current 6-digit code from Google Authenticator,
+                2FAS or another compatible authenticator app.</p>
+
+            <form action="/verify/totp" method="post">
+                <input
+                    type="hidden"
+                    name="csrf_token"
+                    value="{{ csrf_token }}"
+                >
+
+                <label for="code">Authenticator code</label>
+
+                <input
+                    type="text"
+                    id="code"
+                    name="code"
+                    inputmode="numeric"
+                    pattern="[0-9]{6}"
+                    minlength="6"
+                    maxlength="6"
+                    autocomplete="one-time-code"
+                    required
+                >
+
+                <button type="submit">Verify</button>
+
+            </form>
+
+            {% if message %}
+                <p class="message" role="alert">
+                    {{ message }}
+                </p>
+            {% endif %}
+
+            <p class="notice">
+                Codes change approximately every 30 seconds.
+            </p>
+
+        </main>
+
+    </body>
+
+</html>

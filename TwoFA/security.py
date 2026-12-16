@@ -1,3 +1,7 @@
+import os
+from pathlib import Path
+from dotenv import load_dotenv
+
 import hashlib
 import hmac
 import secrets
@@ -6,12 +10,18 @@ import time
 from contextlib import closing
 from database import get_connection
 
+BASE_DIR = Path(__file__).resolve().parent
+load_dotenv(dotenv_path=BASE_DIR / ".env")
 
 PENDING_DURATION = 5 * 60  # in minutes
 
-OTP_SEND_WINDOW = 15 * 60  # in minutes
-OTP_SEND_COOLDOWN = 60
-OTP_MAX_SENDS = 3
+#OTP_SEND_WINDOW = 15 * 60  # in minutes
+#OTP_SEND_COOLDOWN = 60
+#OTP_MAX_SENDS = 3
+
+OTP_SEND_WINDOW = int(os.getenv("OTP_SEND_WINDOW", "900"))
+OTP_SEND_COOLDOWN = int(os.getenv("OTP_SEND_COOLDOWN", "60"))
+OTP_MAX_SENDS = int(os.getenv("OTP_MAX_SENDS", "3"))
 
 SESSION_DURATION = 30 * 60  # in minutes
 ANONYMOUS_DURATION = 10 * 60  # in minutes
@@ -172,10 +182,11 @@ def get_pending_login(token: str | None):
 
     with closing(get_connection()) as connection:
         row = connection.execute("""
-            SELECT token_hash, user_id, challenge_id, csrf_token, expires_at
+            SELECT user_id, challenge_id, csrf_token, stage, totp_attempts
             FROM pending_logins
             WHERE token_hash = ? AND expires_at > ?
-        """, (hash_token(token), int(time.time()))).fetchone()
+        """, (hash_token(token), int(time.time()))
+        ).fetchone()
 
     return dict(row) if row else None
 
@@ -239,3 +250,42 @@ def reserve_otp_send(user_id: int) -> bool:
         except Exception:
             connection.rollback()
             return False
+
+
+def advance_pending_to_totp(token: str) -> str | None:
+    """
+    Move a verified email login to the TOTP stage. User has 5 minutes for entering authenticator code.
+
+    :param token:
+    :return:
+    """
+
+    new_token = secrets.token_urlsafe(32)
+    new_csrf = secrets.token_urlsafe(32)
+    now = int(time.time())
+
+    with closing(get_connection()) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+
+        try:
+            cursor = connection.execute("""
+                UPDATE pending_logins
+                SET token_hash = ?,
+                    csrf_token = ?,
+                    stage = 'totp',
+                    totp_attempts = 0,
+                    expires_at = ?
+                WHERE token_hash = ? AND stage = 'email' and expires_at > ?
+            """, (hash_token(new_token), new_csrf, now + 5 * 60,
+                  hash_token(token), now))
+
+            connection.commit()
+
+            if cursor.rowcount != 1:
+                return None
+
+            return new_token
+
+        except Exception:
+            connection.rollback()
+            raise

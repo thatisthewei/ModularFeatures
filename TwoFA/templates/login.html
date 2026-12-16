@@ -58,7 +58,10 @@
         {% endif %}
 
         <p class="notice">
-            Local demo only. Authentication is not active.
+            Local demo only. Authentication is active.
+            For the first login, an email code will be sent to the registered email address.
+            Afterward, the TOTP can be setup.
+            If an account has TOTP setup, it will ask for the TOTP code after the email verification.
         </p>
     </main>
 </body>

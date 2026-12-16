@@ -15,3 +15,8 @@ argon2-cffi
 # for tests
 pytest
 httpx
+
+# for totp
+pyotp
+qrcode[pil]
+cryptography

@@ -15,6 +15,9 @@ from security import *
 from email_demo.src.email_sender import send_email
 from email_demo.src.template_renderer import render_template
 
+# FOR TOTP TESTS
+from totp import *
+
 BASE_DIR = Path(__file__).resolve().parent
 SESSION_COOKIE = "demo_session"
 PENDING_COOKIE = "demo_pending"
@@ -204,7 +207,7 @@ def login(
 def verify_page(request: Request):
     pending = get_pending_login(request.cookies.get(PENDING_COOKIE))
 
-    if pending is None:
+    if pending is None or pending["stage"] != "email":
         return RedirectResponse("/login", status_code=303)
 
     response = templates.TemplateResponse(
@@ -225,6 +228,9 @@ def verify(request: Request, code: Annotated[str, Form(max_length=64)], csrf_tok
 
     if pending is None:
         raise HTTPException(403, "Verification session expired.")
+
+    if pending["stage"] != "email":
+        raise HTTPException(status_code=403, detail="Invalid verification stage.")
 
     if not valid_csrf(pending, csrf_token):
         raise HTTPException(403, "Invalid CSRF token.")
@@ -252,6 +258,26 @@ def verify(request: Request, code: Annotated[str, Form(max_length=64)], csrf_tok
         response.headers["Cache-Control"] = "no-store"
         return response
 
+    # Email OTP has been verified and consumed
+    if get_enrollment_status(user["id"]):
+        # TOTP is enabled
+        new_pending_token = advance_pending_to_totp(pending_token)
+
+        if new_pending_token is None:
+            raise HTTPException(403, "Verification session expired.")
+
+        response = RedirectResponse("/verify/totp", status_code=303)
+
+        response.delete_cookie(SESSION_COOKIE, path="/")
+
+        set_cookie(response, PENDING_COOKIE, new_pending_token, max_age=300)
+
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    # No TOTP enrollment:
+    # Retain the existing email-only login behaviour
+
     # OTP is now consumed and cannot be reused
     delete_pending_login(pending_token)
 
@@ -264,6 +290,78 @@ def verify(request: Request, code: Annotated[str, Form(max_length=64)], csrf_tok
     set_cookie(response, SESSION_COOKIE, session_token, max_age=1800)
     response.headers["Cache-Control"] = "no-store"
 
+    return response
+
+
+@app.get("/verify/totp", response_class=HTMLResponse)
+def totp_verify_page(request: Request):
+    """
+    Show the authenticator verification form.
+
+    :param request:
+    :return:
+    """
+
+    pending = get_pending_login(request.cookies.get(PENDING_COOKIE))
+
+    if pending is None or pending["stage"] != "totp":
+        return RedirectResponse("/login", status_code=303)
+
+    response = templates.TemplateResponse(
+        request=request,
+        name="totp_verify.html",
+        context={
+            "csrf_token": pending["csrf_token"],
+            "message": None
+        }
+    )
+
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.post("/verify/totp", response_class=HTMLResponse)#
+def totp_verify(request: Request, code: Annotated[str, Form(max_length=64)], csrf_token: Annotated[str, Form()]):
+    """
+    Complete authentication after valid TOTP
+
+    :param request:
+    :param code:
+    :param csrf_token:
+    :return:
+    """
+
+    pending_token = request.cookies.get(PENDING_COOKIE)
+    pending = get_pending_login(pending_token)
+
+    if pending is None or pending["stage"] != "totp":
+        raise HTTPException(status_code=403, detail="Invalid verification session.")
+
+    if not valid_csrf(pending, csrf_token):
+        raise HTTPException(status_code=403, detail="Invalid CSRF token.")
+
+    session_token = complete_totp_login(pending_token, code)
+
+    if session_token is None:
+        response = templates.TemplateResponse(
+            request=request,
+            name="totp_verify.html",
+            context={
+                "csrf_token": pending["csrf_token"],
+                "message": "Invalid code, expired session, or too many attempts."
+            }
+        )
+
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    # All required verification steps complete
+    response = RedirectResponse("/dashboard", status_code=303)
+
+    response.delete_cookie(PENDING_COOKIE, path="/")
+    set_cookie(response, SESSION_COOKIE, session_token, max_age=SESSION_DURATION)
+
+    response.headers["Cache-Control"] = "no-store"
     return response
 
 
@@ -306,4 +404,126 @@ def logout(request: Request, csrf_token: Annotated[str, Form()]):
     response.delete_cookie(SESSION_COOKIE, path="/")
     response.headers["Cache-Control"] = "no-store"
 
+    return response
+
+
+@app.get("/totp/setup", response_class=HTMLResponse)
+def totp_setup_page(request: Request):
+    """Show the TOTP enrollment page."""
+
+    user = current_user(request)
+
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+
+    session = get_session(request.cookies.get(SESSION_COOKIE))
+
+    enabled = get_enrollment_status(user["id"])
+
+    uri = None
+    if not enabled:
+        uri = get_pending_setup_uri(user["id"], user["email"])
+
+    response = templates.TemplateResponse(
+        request=request,
+        name="totp_setup.html",
+        context={
+            "csrf_token": session["csrf_token"],
+            "qr_code": build_qr_code(uri) if uri else None,
+            "message": None,
+            "enabled": enabled
+        }
+    )
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.post("/totp/setup", response_class=HTMLResponse)
+def start_totp_setup(request: Request,
+                     password: Annotated[str, Form(max_length=1024)],
+                     csrf_token: Annotated[str, Form()]):
+    """Generate a TOTP secret after password confirmation."""
+
+    user = current_user(request)
+
+    if user is None:
+        raise HTTPException(403, "Authentication required.")
+
+    session = get_session(request.cookies.get(SESSION_COOKIE))
+
+    if not valid_csrf(session, csrf_token):
+        raise HTTPException(403, detail="Invalid CSRF token.")
+
+    # Confirm account ownership before changing MFA settings.
+    confirmed_user = authenticate_user(user["email"], password)
+
+    if confirmed_user is None:
+        raise HTTPException(403, detail="Invalid credentials.")
+
+    if get_enrollment_status(confirmed_user["id"]):
+        raise HTTPException(409, detail="TOTP is already enabled.")
+
+    provisioning_uri = create_totp_setup(user_id=user["id"], email=user["email"])
+
+    response = templates.TemplateResponse(
+        request=request,
+        name="totp_setup.html",
+        context={
+            "csrf_token": session["csrf_token"],
+            "qr_code": build_qr_code(provisioning_uri),
+            "message": (
+                "Scan the QR code with your authenticator app."
+                "TOTP is not enabled yet."
+            ),
+            "enabled": False
+        }
+    )
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.post("/totp/confirm", response_class=HTMLResponse)
+def confirm_totp(request: Request, code: Annotated[str, Form(max_length=64)], csrf_token: Annotated[str, Form()]):
+    """Confirm and activate an authenticator enrollment for a user.
+
+    :param request:     Request object.
+    :param code:        Authenticator code.
+    :param csrf_token:  CSRF token.
+
+    :return:            Response object: either redirect to setup or raising HTTPException
+    """
+
+    user = current_user(request)
+
+    if user is None:
+        raise HTTPException(403, "Authentication required.")
+
+    session = get_session(request.cookies.get(SESSION_COOKIE))
+
+    # Check whether CSRF token is valid
+    if not valid_csrf(session, csrf_token):
+        raise HTTPException(403, detail="Invalid CSRF token.")
+
+    # Verify enrollment code
+    if confirm_totp_setup(user["id"], code):
+        return RedirectResponse("/totp/setup", status_code=303)
+
+    # get the uri of a pending setup
+    uri = get_pending_setup_uri(user["id"], user["email"])
+
+    response = templates.TemplateResponse(
+        request=request,
+        name="totp_setup.html",
+        context={
+            "csrf_token": session["csrf_token"],
+            "qr_code": build_qr_code(uri) if uri else None,
+            "message": (
+                "Invalid code, expired setup, or too many attempts."
+                "Start a new setup if necessary."
+            ),
+            "enabled": False
+        }
+    )
+
+    response.headers["Cache-Control"] = "no-store"
     return response

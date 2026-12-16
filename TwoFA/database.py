@@ -66,9 +66,30 @@ def init_db():
                 challenge_id TEXT NOT NULL,
                 csrf_token TEXT NOT NULL,
                 expires_at INTEGER NOT NULL,
+                stage TEXT NOT NULL DEFAULT 'email',
+                totp_attempts INTEGER NOT NULL DEFAULT 0,
                 FOREIGN KEY (user_id) REFERENCES users(id)
             )
         """)
+
+        columns = {
+            row["name"]
+            for row in connection.execute(
+                "PRAGMA table_info(pending_logins)"
+            )
+        }
+
+        if "stage" not in columns:
+            connection.execute("""
+                ALTER TABLE pending_logins
+                ADD COLUMN stage TEXT NOT NULL DEFAULT 'email'
+            """)
+
+        if "totp_attempts" not in columns:
+            connection.execute("""
+                ALTER TABLE pending_logins
+                ADD COLUMN totp_attempts INTEGER NOT NULL DEFAULT 0
+            """)
 
         # table to limit email code sending for a user
         connection.execute("""
@@ -80,6 +101,21 @@ def init_db():
                 FOREIGN KEY (user_id) REFERENCES users(id)
             )
         """)
+
+        # table for totp
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS totp_credentials (
+                user_id INTEGER PRIMARY KEY,
+                encrypted_secret TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 0 CHECK (enabled in (0, 1)),
+                enrollment_expires_at INTEGER,
+                enrollment_attempts INTEGER NOT NULL DEFAULT 0,
+                last_used_step INTEGER,
+                FOREIGN KEY (user_id) REFERENCES users(id)
+            )
+        """)
+
+
 
 
 def create_user(email: str, password_hash: str):

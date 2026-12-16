@@ -1,0 +1,110 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport"
+          content="width=device-width, initial-scale=1.0">
+
+    <title>Set up Authenticator</title>
+
+    <link rel="stylesheet" href="../static/login.css">
+</head>
+
+<body>
+    <main class="login-card">
+        <h1>Set up Authenticator</h1>
+
+        {% if enabled %}
+            <p>TOTP is already enabled for this account.</p>
+
+        {% elif qr_code %}
+
+            <h2>Confirm setup</h2>
+
+            <p>
+                Enter the 6-digit code currently shown in your authenticator app.
+            </p>
+
+            <form action="/totp/confirm" method="post">
+                <input
+                    type="hidden"
+                    name="csrf_token"
+                    value="{{ csrf_token }}"
+                >
+
+                <label for="code">Authenticator code</label>
+
+                <input
+                    type="text"
+                    id="code"
+                    name="code"
+                    inputmode="numeric"
+                    pattern="[0-9]{6}"
+                    minlength="6"
+                    maxlength="6"
+                    autocomplete="one-time-code"
+                    required
+                >
+
+                <button type="submit">
+                    Confirm authenticator
+                </button>
+            </form>
+
+            <p>
+                Scan this QR code using Google Authenticator, 2FAS Authenticator or another compatible authenticator app.
+            </p>
+
+            <img
+                src="{{ qr_code }}"
+                alt="Authenticator setup QR code"
+                width="220"
+                height="220"
+                style="display:block; margin:20px auto;"
+            >
+
+            <p class="notice">
+                The setup expires after 10 minutes.
+                TOTP is not active until confirmed.
+            </p>
+
+        {% else %}
+            <p>
+                Confirm your password to generate a
+                new authenticator setup QR code.
+            </p>
+
+            <form action="/totp/setup" method="post">
+                <input
+                    type="hidden"
+                    name="csrf_token"
+                    value="{{ csrf_token }}"
+                >
+
+                <label for="password">Password</label>
+
+                <input
+                    type="password"
+                    id="password"
+                    name="password"
+                    autocomplete="current-password"
+                    required
+                >
+
+                <button type="submit">
+                    Generate QR code
+                </button>
+            </form>
+        {% endif %}
+
+        <p class="message" role="alert">
+            {{ message }}
+        </p>
+
+        <p class="notice">
+            <a href="/dashboard">Back to dashboard</a>
+        </p>
+    </main>
+</body>
+</html>
